@@ -1,0 +1,36 @@
+
+package com.comviva.repository;
+
+import com.comviva.entity.PreProvRequest;
+import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
+import jakarta.enterprise.context.ApplicationScoped;
+
+import java.util.List;
+
+@ApplicationScoped
+public class PreProvRequestRepository
+        implements PanacheRepositoryBase<PreProvRequest, String> {
+
+    private static final List<String> FINAL_STATUSES = List.of(
+            "REJECTED",
+            "CANCELLED",
+            "SUCCESS",
+            "ROLLED_BACK"
+    );
+
+    public boolean hasOpenRequestForMsisdn(String msisdn) {
+        return count(
+                "msisdn = ?1 and status not in ?2",
+                msisdn,
+                FINAL_STATUSES
+        ) > 0;
+    }
+
+    public boolean hasOpenRequestForIccid(String iccid) {
+        return count(
+                "iccid = ?1 and status not in ?2",
+                iccid,
+                FINAL_STATUSES
+        ) > 0;
+    }
+}
