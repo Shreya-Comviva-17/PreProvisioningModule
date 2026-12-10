@@ -4,6 +4,7 @@ package com.comviva.repository;
 import com.comviva.entity.PreProvRequest;
 import io.quarkus.hibernate.orm.panache.PanacheRepositoryBase;
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.transaction.Transactional;
 
 import java.util.List;
 
@@ -32,5 +33,10 @@ public class PreProvRequestRepository
                 iccid,
                 FINAL_STATUSES
         ) > 0;
+    }
+
+    @Transactional
+    public void claimRequest(PreProvRequest request) {
+        persistAndFlush(request);
     }
 }
