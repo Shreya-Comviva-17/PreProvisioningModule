@@ -72,4 +72,40 @@ public class PreProvRequestClaimService {
 
         return entity;
     }
+    @Transactional
+    public void markRequestRejected(
+            String requestId,
+            String resultCode,
+            String resultMessage) {
+
+        PreProvRequest entity = repository.findById(requestId);
+
+        if (entity == null) {
+            throw new IllegalStateException(
+                    "Pre-provisioning request not found: " + requestId
+            );
+        }
+
+        entity.status = "REJECTED";
+        entity.resultCode = resultCode;
+        entity.resultMessage = resultMessage;
+    }
+    @Transactional
+    public void markRollbackFailed(
+            String requestId,
+            String resultCode,
+            String resultMessage) {
+
+        PreProvRequest entity = repository.findById(requestId);
+
+        if (entity == null) {
+            throw new IllegalStateException(
+                    "Pre-provisioning request not found: " + requestId
+            );
+        }
+
+        entity.status = "ROLLBACK_FAILED";
+        entity.resultCode = resultCode;
+        entity.resultMessage = resultMessage;
+    }
 }
