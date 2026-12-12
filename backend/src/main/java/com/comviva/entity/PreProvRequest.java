@@ -14,7 +14,7 @@ import java.time.LocalDateTime;
 public class PreProvRequest {
 
     @Id
-    @Column(name = "REQUEST_ID", length = 30)
+    @Column(name     = "REQUEST_ID", length = 30)
     public String requestId;
 
     @Column(name = "ORDER_ID", nullable = false, length = 50)

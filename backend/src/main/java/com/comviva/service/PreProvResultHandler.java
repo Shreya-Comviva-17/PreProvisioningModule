@@ -41,6 +41,9 @@ public class PreProvResultHandler {
     @Inject
     PreProvSettingsService settingsService;
 
+    @Inject
+    PreProvRollbackService rollbackService;
+
     @Transactional
     public void handleResult(
             PreProvResultMessage result,
@@ -80,26 +83,31 @@ public class PreProvResultHandler {
         String oldStatus = request.status;
         String newStatus;
 
-        // 2. Ignore results belonging to older attempts.
-        if (result.attempt() < request.attemptCount) {
-            saveEvent(result, rawPayload, request,
-                    oldStatus, oldStatus);
+       int currentAttempt = request.attemptCount == null
+        ? 0
+        : request.attemptCount;
 
-            LOG.infof("Ignoring older attempt %d for request %s",
-                    result.attempt(), request.requestId);
-            return;
+        // Ignore results belonging to older attempts.
+        if (result.attempt() < currentAttempt) {
+        saveEvent(result, rawPayload, request, oldStatus, oldStatus);
+
+        LOG.infof("Ignoring older attempt %d for request %s",
+                result.attempt(), request.requestId);
+        return;
         }
-        if (result.attempt() > request.attemptCount) {
-                throw new IllegalArgumentException(
-                        "Result attempt is greater than current request attempt. "
-                                + "RequestId=" + request.requestId
+
+        // Reject results belonging to future attempts.
+        if (result.attempt() > currentAttempt) {
+        throw new IllegalArgumentException(
+                "Result attempt is greater than current request attempt. "
+                        + "RequestId=" + request.requestId
         );
-}
+        }
         // 3. Process the provisioning result.
         String resultStatus = result.status() == null
                 ? ""
                 : result.status().toUpperCase();
-
+        boolean rollbackRequired = false;
         switch (resultStatus) {
 
             case "ACCEPTED":
@@ -129,6 +137,8 @@ public class PreProvResultHandler {
                 sim.barFlag = "Y";
 
                 request.status = newStatus;
+                request.timeoutAt = null;
+                request.nextRetryAt = null;
                 break;
 
         case "FAILED":
@@ -139,28 +149,22 @@ public class PreProvResultHandler {
                 request.timeoutAt = null;
                 request.nextRetryAt = null;
 
-                int currentAttempt = request.attemptCount == null
-                        ? 0
-                        : request.attemptCount;
 
                 int maxAttempts = settingsService.getMaxAttempts();
 
-                boolean attemptsRemaining =
-                        currentAttempt < maxAttempts;
+                boolean attemptsRemaining = currentAttempt < maxAttempts;
 
                 if (Boolean.TRUE.equals(result.retryable())
                         && attemptsRemaining) {
 
                         int delaySeconds =
-                                settingsService.getRetryDelaySeconds(
-                                        currentAttempt);
+                                settingsService.getRetryDelaySeconds(currentAttempt);
 
                         request.nextRetryAt =
                                 LocalDateTime.now().plusSeconds(delaySeconds);
 
                         LOG.infof(
-                                "Retry scheduled for request %s. " +
-                                "Attempt=%d, NextRetryAt=%s",
+                                "Retry scheduled for request %s. Attempt=%d, NextRetryAt=%s",
                                 request.requestId,
                                 currentAttempt + 1,
                                 request.nextRetryAt
@@ -176,42 +180,80 @@ public class PreProvResultHandler {
                                 currentAttempt,
                                 maxAttempts
                         );
+
+                        rollbackRequired = true;
                 }
 
                 break;
 
         case "PARTIAL":
 
-                newStatus = "FAILED";
-                request.status = newStatus;
+        newStatus = "FAILED";
+        request.status = newStatus;
 
-                request.timeoutAt = null;
-                request.nextRetryAt = null;
+        request.timeoutAt = null;
+        request.nextRetryAt = null;
 
-                LOG.warnf(
-                        "PARTIAL provisioning result received for request %s. " +
-                        "Automatic rollback will be handled in the rollback task.",
-                        request.requestId
-                );
+        rollbackRequired = true;
 
-                break;
+        LOG.warnf(
+                "PARTIAL result received for request %s. Rollback required.",
+                request.requestId
+        );
 
-            default:
-                throw new IllegalArgumentException(
-                        "Unsupported provisioning result status: "
-                                + result.status());
+        break;
+
+        default:
+        throw new IllegalArgumentException(
+                "Unsupported provisioning result status: "
+                        + result.status()
+        );
         }
 
         // 4. Save result details on the request.
         request.resultCode = result.resultCode();
         request.resultMessage = result.resultMessage();
 
-        // 5. Save the event for audit and duplicate detection.
-        saveEvent(result, rawPayload, request,
-                oldStatus, newStatus);
+        // 5. Trigger rollback when required and enabled.
+        if (rollbackRequired
+                && settingsService.isRollbackOnFailEnabled()) {
 
-        LOG.infof("Processed result %s for request %s. Status: %s",
-                result.eventId(), request.requestId, newStatus);
+        rollbackService.rollback(
+                request,
+                "Provisioning result: " + resultStatus
+        );
+
+        newStatus = request.status;
+
+        LOG.infof(
+                "Rollback processing completed for request %s. Final status=%s",
+                request.requestId,
+                newStatus
+        );
+        }
+
+        // 6. Save the event for audit and duplicate detection.
+        saveEvent(
+                result,
+                rawPayload,
+                request,
+                oldStatus,
+                newStatus
+        );
+
+        LOG.infof(
+                "Processed result %s for request %s. Status: %s",
+                result.eventId(),
+                request.requestId,
+                newStatus
+        );
+                
+        // // 6. Save the event for audit and duplicate detection.
+        // saveEvent(result, rawPayload, request,
+        //         oldStatus, newStatus);
+
+        // LOG.infof("Processed result %s for request %s. Status: %s",
+        //         result.eventId(), request.requestId, newStatus);
     }
 
     private void saveEvent(

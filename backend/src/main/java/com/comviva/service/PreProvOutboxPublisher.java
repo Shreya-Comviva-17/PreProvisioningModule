@@ -1,11 +1,13 @@
 
 package com.comviva.service;
 
+import com.comviva.dto.PreProvKafkaRequest;
 import com.comviva.entity.PreProvOutbox;
 import com.comviva.entity.PreProvRequest;
 import com.comviva.repository.PreProvOutboxRepository;
 
 import io.quarkus.scheduler.Scheduled;
+import tools.jackson.databind.json.JsonMapper;
 
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
@@ -13,12 +15,11 @@ import jakarta.persistence.EntityManager;
 import jakarta.transaction.Transactional;
 
 import org.eclipse.microprofile.config.inject.ConfigProperty;
+import org.jboss.logging.Logger;
 
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
-
-import org.jboss.logging.Logger;
 
 @ApplicationScoped
 public class PreProvOutboxPublisher {
@@ -35,13 +36,19 @@ public class PreProvOutboxPublisher {
     @Inject
     EntityManager entityManager;
 
+    @Inject
+    JsonMapper jsonMapper;
+
     @ConfigProperty(
         name = "preprov.timeout-sec",
         defaultValue = "300"
     )
     int timeoutSeconds;
 
-    @Scheduled(every = "1s", concurrentExecution = Scheduled.ConcurrentExecution.SKIP)
+    @Scheduled(
+        every = "1s",
+        concurrentExecution = Scheduled.ConcurrentExecution.SKIP
+    )
     @Transactional
     public void publishPendingMessages() {
 
@@ -52,16 +59,25 @@ public class PreProvOutboxPublisher {
 
             try {
 
-                // Publish message and wait for Kafka acknowledgement
-                kafkaProducer.publish(outbox)
-                        .toCompletableFuture()
-                        .get(10, TimeUnit.SECONDS);
+                // Read the Kafka payload to identify the action.
+                PreProvKafkaRequest kafkaRequest =
+                        jsonMapper.readValue(
+                                outbox.payload,
+                                PreProvKafkaRequest.class
+                        );
 
-                // Update outbox record
-                outbox.status = "SENT";
-                outbox.sentAt = LocalDateTime.now();
+                String action = kafkaRequest.action();
 
-                // Update corresponding request
+                if (action == null
+                        || (!action.equalsIgnoreCase("PREACTIVATE")
+                        && !action.equalsIgnoreCase("RELEASE"))) {
+
+                    throw new IllegalArgumentException(
+                            "Unsupported Kafka action: " + action
+                    );
+                }
+
+                // Find the corresponding request.
                 PreProvRequest request =
                         entityManager.find(
                                 PreProvRequest.class,
@@ -74,23 +90,48 @@ public class PreProvOutboxPublisher {
                     );
                 }
 
-                request.status = "PUBLISHED";
+                // Publish message and wait for Kafka acknowledgement.
+                kafkaProducer.publish(outbox)
+                        .toCompletableFuture()
+                        .get(10, TimeUnit.SECONDS);
 
-                request.attemptCount =
-                        (request.attemptCount == null
-                                ? 0
-                                : request.attemptCount) + 1;
+                // Mark outbox record as SENT.
+                outbox.status = "SENT";
+                outbox.sentAt = LocalDateTime.now();
 
-                request.timeoutAt =
-                        LocalDateTime.now()
-                                .plusSeconds(timeoutSeconds);
+                // Update request only for PREACTIVATE.
+                if ("PREACTIVATE".equalsIgnoreCase(action)) {
 
-                LOG.infof(
-                        "Kafka message published successfully. " +
-                        "OutboxId=%d, RequestId=%s",
-                        outbox.outboxId,
-                        outbox.requestId
-                );
+                    request.status = "PUBLISHED";
+
+                    request.attemptCount =
+                            (request.attemptCount == null
+                                    ? 0
+                                    : request.attemptCount) + 1;
+
+                    request.timeoutAt =
+                            LocalDateTime.now()
+                                    .plusSeconds(timeoutSeconds);
+
+                    LOG.infof(
+                            "PREACTIVATE message published. " +
+                            "OutboxId=%d, RequestId=%s, Attempt=%d",
+                            outbox.outboxId,
+                            outbox.requestId,
+                            request.attemptCount
+                    );
+
+                } else {
+
+                    // RELEASE must not change provisioning request state.
+                    LOG.infof(
+                            "RELEASE message published. " +
+                            "OutboxId=%d, RequestId=%s. " +
+                            "Request status and attempt count unchanged.",
+                            outbox.outboxId,
+                            outbox.requestId
+                    );
+                }
 
             } catch (Exception e) {
 
