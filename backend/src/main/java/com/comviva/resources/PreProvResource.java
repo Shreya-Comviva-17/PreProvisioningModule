@@ -1,9 +1,11 @@
 
 package com.comviva.resources;
 
+import com.comviva.dto.PreProvCreateResponse;
 import com.comviva.dto.PreProvValidationRequest;
 import com.comviva.dto.ValidationResult;
 import com.comviva.error.PreProvErrorCode;
+import com.comviva.service.PreProvCreateService;
 import com.comviva.service.PreProvValidationService;
 
 import jakarta.inject.Inject;
@@ -28,16 +30,63 @@ public class PreProvResource {
             Logger.getLogger(PreProvResource.class);
 
     private final PreProvValidationService validationService;
+    private final PreProvCreateService createService;
 
     @Inject
     public PreProvResource(
-            PreProvValidationService validationService) {
+            PreProvValidationService validationService,
+            PreProvCreateService createService) {
+
         this.validationService = validationService;
+        this.createService = createService;
     }
 
+    // Existing Validate API
     @POST
     @Path("/validate")
     public Response validate(
+            PreProvValidationRequest request,
+            @HeaderParam("requestId") String requestId,
+            @HeaderParam("X-Dealer-Id") String dealerId) {
+
+        if (requestId == null || requestId.isBlank()) {
+            return Response.status(Response.Status.BAD_REQUEST)
+                    .entity(Map.of(
+                            "code", PreProvErrorCode.REQUIRED_INPUT_MISSING.code(),
+                            "message", "requestId header is required"
+                    ))
+                    .build();
+        }
+
+        LOGGER.infof(
+                "PreProv validation started. requestId=%s",
+                requestId
+        );
+
+        ValidationResult result =
+                validationService.validate(request, dealerId);
+
+        LOGGER.infof(
+                "PreProv validation completed. requestId=%s, valid=%s",
+                requestId,
+                result.valid()
+        );
+
+        if (result.valid()) {
+            return Response.ok(result).build();
+        }
+
+        int httpStatus =
+                PreProvErrorCode.httpStatusFor(result.code());
+
+        return Response.status(httpStatus)
+                .entity(result)
+                .build();
+    }
+
+    // New Create API
+    @POST
+    public Response create(
             PreProvValidationRequest request,
             @HeaderParam("requestId") String requestId,
             @HeaderParam("X-Dealer-Id") String dealerId) {
@@ -53,27 +102,31 @@ public class PreProvResource {
         }
 
         LOGGER.infof(
-                "PreProv validation started. requestId=%s",
+                "PreProv create started. requestId=%s",
                 requestId
         );
 
-        // Execute PreProv validations
-        ValidationResult result =
-                validationService.validate(request, dealerId);
+        // Execute the complete Create workflow
+        PreProvCreateResponse result =
+                createService.create(request, dealerId);
 
         LOGGER.infof(
-                "PreProv validation completed. requestId=%s, valid=%s",
+                "PreProv create completed. requestId=%s, code=%s, status=%s",
                 requestId,
-                result.valid()
+                result.code(),
+                result.status()
         );
 
-        // All validations passed
-        if (result.valid()) {
-            return Response.ok(result).build();
+        // Successful request: HTTP 202 Accepted
+        if ("PPSC000".equals(result.code())) {
+            return Response.status(Response.Status.ACCEPTED)
+                    .entity(result)
+                    .build();
         }
 
-        // Return HTTP status according to validation error code
-        int httpStatus = PreProvErrorCode.httpStatusFor(result.code());
+        // Failed request: return status based on error code
+        int httpStatus =
+                PreProvErrorCode.httpStatusFor(result.code());
 
         return Response.status(httpStatus)
                 .entity(result)

@@ -31,4 +31,7 @@ public class SimInventory {
 
     @Column(name = "BAR_FLAG")
     public String barFlag;
+
+    @Column(name = "HLR", nullable = false, length = 30)
+    public String hlr;
 }
