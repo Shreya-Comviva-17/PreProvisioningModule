@@ -32,7 +32,7 @@ public class PreProvKafkaPayloadBuilder {
                 "1.0",
                 OffsetDateTime.now(),
                 request.requestId,
-                1,
+                (request.attemptCount == null ? 0 : request.attemptCount) + 1,
                 "PREACTIVATE",
                 request.orderId,
                 request.productionType,

@@ -10,7 +10,8 @@ import com.comviva.repository.PreProvEventRepository;
 import com.comviva.repository.PreProvRequestRepository;
 import com.comviva.repository.MsisdnInventoryRepository;
 import com.comviva.repository.SimInventoryRepository;
-
+import com.comviva.config.PreProvSettingsService;
+import java.time.LocalDateTime;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -36,6 +37,9 @@ public class PreProvResultHandler {
 
     @Inject
     SimInventoryRepository simRepository;
+
+    @Inject
+    PreProvSettingsService settingsService;
 
     @Transactional
     public void handleResult(
@@ -85,7 +89,12 @@ public class PreProvResultHandler {
                     result.attempt(), request.requestId);
             return;
         }
-
+        if (result.attempt() > request.attemptCount) {
+                throw new IllegalArgumentException(
+                        "Result attempt is greater than current request attempt. "
+                                + "RequestId=" + request.requestId
+        );
+}
         // 3. Process the provisioning result.
         String resultStatus = result.status() == null
                 ? ""
@@ -122,10 +131,69 @@ public class PreProvResultHandler {
                 request.status = newStatus;
                 break;
 
-            case "FAILED":
-            case "PARTIAL":
+        case "FAILED":
+
                 newStatus = "FAILED";
                 request.status = newStatus;
+
+                request.timeoutAt = null;
+                request.nextRetryAt = null;
+
+                int currentAttempt = request.attemptCount == null
+                        ? 0
+                        : request.attemptCount;
+
+                int maxAttempts = settingsService.getMaxAttempts();
+
+                boolean attemptsRemaining =
+                        currentAttempt < maxAttempts;
+
+                if (Boolean.TRUE.equals(result.retryable())
+                        && attemptsRemaining) {
+
+                        int delaySeconds =
+                                settingsService.getRetryDelaySeconds(
+                                        currentAttempt);
+
+                        request.nextRetryAt =
+                                LocalDateTime.now().plusSeconds(delaySeconds);
+
+                        LOG.infof(
+                                "Retry scheduled for request %s. " +
+                                "Attempt=%d, NextRetryAt=%s",
+                                request.requestId,
+                                currentAttempt + 1,
+                                request.nextRetryAt
+                        );
+
+                } else {
+
+                        LOG.infof(
+                                "No retry scheduled for request %s. " +
+                                "Retryable=%s, CurrentAttempt=%d, MaxAttempts=%d",
+                                request.requestId,
+                                result.retryable(),
+                                currentAttempt,
+                                maxAttempts
+                        );
+                }
+
+                break;
+
+        case "PARTIAL":
+
+                newStatus = "FAILED";
+                request.status = newStatus;
+
+                request.timeoutAt = null;
+                request.nextRetryAt = null;
+
+                LOG.warnf(
+                        "PARTIAL provisioning result received for request %s. " +
+                        "Automatic rollback will be handled in the rollback task.",
+                        request.requestId
+                );
+
                 break;
 
             default:

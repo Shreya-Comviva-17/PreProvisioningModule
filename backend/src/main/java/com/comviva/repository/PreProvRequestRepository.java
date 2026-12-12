@@ -39,4 +39,19 @@ public class PreProvRequestRepository
     public void claimRequest(PreProvRequest request) {
         persistAndFlush(request);
     }
+    public List<PreProvRequest> findDueRetriesForUpdate(int batchSize) {
+
+        return getEntityManager()
+                .createNativeQuery(
+                        "SELECT * FROM CIN_T_PREPROV_REQUEST " +
+                        "WHERE STATUS = 'FAILED' " +
+                        "AND NEXT_RETRY_AT IS NOT NULL " +
+                        "AND NEXT_RETRY_AT <= CURRENT_TIMESTAMP " +
+                        "ORDER BY NEXT_RETRY_AT " +
+                        "LIMIT ?1 FOR UPDATE SKIP LOCKED",
+                        PreProvRequest.class
+                )
+                .setParameter(1, batchSize)
+                .getResultList();
+    }
 }

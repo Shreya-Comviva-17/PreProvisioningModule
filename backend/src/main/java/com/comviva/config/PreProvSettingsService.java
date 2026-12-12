@@ -7,6 +7,7 @@ import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 
 import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import java.util.stream.Collectors;
 
@@ -32,28 +33,92 @@ public class PreProvSettingsService {
     }
 
     public int getIccidLength() {
-        String value = getRequiredValue("PREPROV_ICCID_LENGTH");
+        return getPositiveInteger("PREPROV_ICCID_LENGTH");
+    }
+
+    public int getMaxAttempts() {
+        return getPositiveInteger("PREPROV_MAX_ATTEMPTS");
+    }
+
+    public List<Integer> getRetryBackoffSeconds() {
+        String value = getRequiredValue(
+                "PREPROV_RETRY_BACKOFF_SEC");
 
         try {
-            int length = Integer.parseInt(value.trim());
+            List<Integer> delays = Arrays.stream(value.split(","))
+                    .map(String::trim)
+                    .map(Integer::parseInt)
+                    .toList();
 
-            if (length <= 0) {
+            if (delays.isEmpty()
+                    || delays.stream().anyMatch(delay -> delay <= 0)) {
                 throw new IllegalStateException(
-                        "PREPROV_ICCID_LENGTH must be positive"
-                );
+                        "Retry delays must be positive");
             }
 
-            return length;
+            return delays;
 
         } catch (NumberFormatException exception) {
             throw new IllegalStateException(
-                    "Invalid PREPROV_ICCID_LENGTH configuration",
-                    exception
-            );
+                    "Invalid PREPROV_RETRY_BACKOFF_SEC configuration",
+                    exception);
+        }
+    }
+
+    public boolean isRollbackOnFailEnabled() {
+        String value = getRequiredValue(
+                "PREPROV_ROLLBACK_ON_FAIL");
+
+        if ("Y".equalsIgnoreCase(value.trim())) {
+            return true;
+        }
+
+        if ("N".equalsIgnoreCase(value.trim())) {
+            return false;
+        }
+
+        throw new IllegalStateException(
+                "PREPROV_ROLLBACK_ON_FAIL must be Y or N");
+    }
+
+    public int getRetryDelaySeconds(int currentAttempt) {
+
+        List<Integer> delays = getRetryBackoffSeconds();
+
+        int index = currentAttempt - 1;
+
+        if (index < 0 || index >= delays.size()) {
+            throw new IllegalStateException(
+                    "No retry delay configured for attempt "
+                            + currentAttempt);
+        }
+
+        return delays.get(index);
+    }
+
+    private int getPositiveInteger(String parameterName) {
+
+        String value = getRequiredValue(parameterName);
+
+        try {
+            int number = Integer.parseInt(value.trim());
+
+            if (number <= 0) {
+                throw new IllegalStateException(
+                        parameterName + " must be positive");
+            }
+
+            return number;
+
+        } catch (NumberFormatException exception) {
+            throw new IllegalStateException(
+                    "Invalid configuration for " + parameterName,
+                    exception);
         }
     }
 
     private Set<Integer> getIntegerSet(String parameterName) {
+
         String value = getRequiredValue(parameterName);
 
         try {
@@ -65,8 +130,7 @@ public class PreProvSettingsService {
 
             if (statuses.isEmpty()) {
                 throw new IllegalStateException(
-                        parameterName + " cannot be empty"
-                );
+                        parameterName + " cannot be empty");
             }
 
             return statuses;
@@ -74,23 +138,21 @@ public class PreProvSettingsService {
         } catch (NumberFormatException exception) {
             throw new IllegalStateException(
                     "Invalid configuration for " + parameterName,
-                    exception
-            );
+                    exception);
         }
     }
 
     private String getRequiredValue(String parameterName) {
+
         ModuleParameter parameter = repository
                 .findParameter(MODULE_ID, parameterName)
                 .orElseThrow(() -> new IllegalStateException(
-                        "Missing module parameter: " + parameterName
-                ));
+                        "Missing module parameter: " + parameterName));
 
         if (parameter.paramValue == null
                 || parameter.paramValue.isBlank()) {
             throw new IllegalStateException(
-                    "Empty module parameter: " + parameterName
-            );
+                    "Empty module parameter: " + parameterName);
         }
 
         return parameter.paramValue;
