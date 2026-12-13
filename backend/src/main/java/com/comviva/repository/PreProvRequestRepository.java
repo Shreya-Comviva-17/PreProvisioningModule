@@ -44,10 +44,25 @@ public class PreProvRequestRepository
         return getEntityManager()
                 .createNativeQuery(
                         "SELECT * FROM CIN_T_PREPROV_REQUEST " +
-                        "WHERE STATUS = 'FAILED' " +
+                        "WHERE STATUS IN ('FAILED', 'TIMEOUT') " +
                         "AND NEXT_RETRY_AT IS NOT NULL " +
                         "AND NEXT_RETRY_AT <= CURRENT_TIMESTAMP " +
                         "ORDER BY NEXT_RETRY_AT " +
+                        "LIMIT ?1 FOR UPDATE SKIP LOCKED",
+                        PreProvRequest.class
+                )
+                .setParameter(1, batchSize)
+                .getResultList();
+    }
+    public List<PreProvRequest> findTimedOutRequestsForUpdate(int batchSize) {
+
+        return getEntityManager()
+                .createNativeQuery(
+                        "SELECT * FROM CIN_T_PREPROV_REQUEST " +
+                        "WHERE STATUS IN ('PUBLISHED', 'ACKNOWLEDGED') " +
+                        "AND TIMEOUT_AT IS NOT NULL " +
+                        "AND TIMEOUT_AT <= CURRENT_TIMESTAMP " +
+                        "ORDER BY TIMEOUT_AT " +
                         "LIMIT ?1 FOR UPDATE SKIP LOCKED",
                         PreProvRequest.class
                 )
