@@ -68,10 +68,7 @@ public class PreProvResultHandler {
                     "Result correlationId is missing");
         }
 
-        if (result.attempt() == null) {
-            throw new IllegalArgumentException(
-                    "Result attempt is missing");
-        }
+        
 
         // Assumption: correlationId contains our requestId.
         PreProvRequest request = requestRepository
@@ -79,7 +76,43 @@ public class PreProvResultHandler {
                 .orElseThrow(() -> new IllegalArgumentException(
                         "No PreProv request found for correlationId: "
                                 + result.correlationId()));
+        
+        // Handle results received after the request has been rolled back.
+        if ("ROLLED_BACK".equalsIgnoreCase(request.status)) {
 
+        String oldStatus = request.status;
+
+        // Every result received after rollback is recorded as LATE_RESULT.
+        saveEvent(
+                result,
+                rawPayload,
+                request,
+                oldStatus,
+                oldStatus,
+                "LATE_RESULT"
+        );
+
+        // Only a late SUCCESS requires a RELEASE message and an alert.
+        if ("SUCCESS".equalsIgnoreCase(result.status())) {
+
+                rollbackService.enqueueReleaseForLateSuccess(request);
+
+                // Temporary alert log until an actual alert integration is added.
+                LOG.errorf(
+                "ALERT: Late SUCCESS received after rollback. " +
+                "RELEASE message queued. requestId=%s, eventId=%s",
+                request.requestId,
+                result.eventId()
+                );
+        }
+
+        // Do not execute normal attempt checks or result processing.
+        return;
+        }
+        if (result.attempt() == null) {
+            throw new IllegalArgumentException(
+                    "Result attempt is missing");
+        }
         String oldStatus = request.status;
         String newStatus;
 
@@ -257,19 +290,39 @@ public class PreProvResultHandler {
     }
 
     private void saveEvent(
-            PreProvResultMessage result,
-            String rawPayload,
-            PreProvRequest request,
-            String fromStatus,
-            String toStatus) {
+        PreProvResultMessage result,
+        String rawPayload,
+        PreProvRequest request,
+        String fromStatus,
+        String toStatus) {
+
+    String eventType = result.eventType() != null
+            ? result.eventType()
+            : "PRE_PROVISION_RESULT";
+
+    saveEvent(
+        result,
+        rawPayload,
+        request,
+        fromStatus,
+        toStatus,
+        eventType
+    );
+}
+
+        private void saveEvent(
+                PreProvResultMessage result,
+                String rawPayload,
+                PreProvRequest request,
+                String fromStatus,
+                String toStatus,
+                String eventType) {
 
         PreProvEvent event = new PreProvEvent();
 
         event.requestId = request.requestId;
         event.attempt = result.attempt();
-        event.eventType = result.eventType() != null
-                ? result.eventType()
-                : "PRE_PROVISION_RESULT";
+        event.eventType = eventType;
         event.fromStatus = fromStatus;
         event.toStatus = toStatus;
         event.kafkaEventId = result.eventId();
@@ -277,5 +330,5 @@ public class PreProvResultHandler {
         event.createdBy = "KAFKA_CONSUMER";
 
         eventRepository.persist(event);
-    }
+        }
 }

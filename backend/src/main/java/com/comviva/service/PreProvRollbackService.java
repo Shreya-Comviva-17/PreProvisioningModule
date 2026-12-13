@@ -286,4 +286,27 @@ public class PreProvRollbackService {
 
         eventRepository.persist(event);
     }
+    @Transactional
+    public void enqueueReleaseForLateSuccess(PreProvRequest request) {
+ 
+        if (request == null) {
+            throw new IllegalArgumentException("PreProv request is required");
+        }
+
+        MsisdnInventory msisdn = msisdnRepository.findById(request.msisdn);
+        SimInventory sim = simRepository.findById(request.iccid);
+
+        if (msisdn == null || sim == null) {
+            throw new IllegalStateException(
+                "Cannot create RELEASE message: MSISDN or SIM inventory not found"
+            );
+        }
+
+        createReleaseOutbox(request, msisdn, sim);
+
+        LOG.infof(
+            "RELEASE message queued for late SUCCESS. requestId=%s",
+            request.requestId
+        );
+    }
 }

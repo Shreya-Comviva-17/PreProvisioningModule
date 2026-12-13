@@ -23,6 +23,7 @@ import java.util.Optional;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -255,5 +256,53 @@ class PreProvResultHandlerTest {
 
         verify(eventRepository).persist(any(PreProvEvent.class));
         verifyNoInteractions(rollbackService);
+    }
+    @Test
+    void shouldHandleLateSuccessAfterRollback() {
+
+        // Given: request is already rolled back.
+        request.status = "ROLLED_BACK";
+
+        when(eventRepository.existsByKafkaEventId("EVENT-LATE-001"))
+                .thenReturn(false);
+
+        when(requestRepository.findByIdOptional(request.requestId))
+                .thenReturn(Optional.of(request));
+
+        PreProvResultMessage result = new PreProvResultMessage(
+                "EVENT-LATE-001",
+                "PRE_PROVISION_RESULT",
+                request.requestId,
+                1,
+                "SUCCESS",
+                false,
+                "PRV-0000",
+                "Late success received",
+                List.of()
+        );
+
+        // When: late SUCCESS arrives.
+        resultHandler.handleResult(result, "late success payload");
+
+        // Then: request status remains ROLLED_BACK.
+        assertEquals("ROLLED_BACK", request.status);
+
+        // RELEASE message must be queued.
+        verify(rollbackService).enqueueReleaseForLateSuccess(request);
+
+        // Normal rollback must not execute.
+        verify(rollbackService, never())
+                .rollback(any(), anyString());
+
+        // Event must be saved as LATE_RESULT.
+        verify(eventRepository).persist(argThat((PreProvEvent event) ->
+                "LATE_RESULT".equals(event.eventType)
+                        && "ROLLED_BACK".equals(event.fromStatus)
+                        && "ROLLED_BACK".equals(event.toStatus)
+                        && "EVENT-LATE-001".equals(event.kafkaEventId)
+        ));
+
+        // Inventory must not be modified or accessed by the handler.
+        verifyNoInteractions(msisdnRepository, simRepository);
     }
 }
