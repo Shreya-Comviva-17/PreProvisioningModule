@@ -10,7 +10,8 @@ import com.comviva.repository.PreProvEventRepository;
 import com.comviva.repository.PreProvRequestRepository;
 import com.comviva.repository.MsisdnInventoryRepository;
 import com.comviva.repository.SimInventoryRepository;
-
+import com.comviva.config.PreProvSettingsService;
+import java.time.LocalDateTime;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import jakarta.transaction.Transactional;
@@ -37,6 +38,12 @@ public class PreProvResultHandler {
     @Inject
     SimInventoryRepository simRepository;
 
+    @Inject
+    PreProvSettingsService settingsService;
+
+    @Inject
+    PreProvRollbackService rollbackService;
+
     @Transactional
     public void handleResult(
             PreProvResultMessage result,
@@ -61,36 +68,82 @@ public class PreProvResultHandler {
                     "Result correlationId is missing");
         }
 
+        
+
+        // Assumption: correlationId contains our requestId.
+        
+        PreProvRequest request = requestRepository
+                .findByIdOptional(result.correlationId())
+                .orElseThrow(() -> new UnknownCorrelationIdException(
+                        "No PreProv request found for correlationId: "
+                                + result.correlationId()
+                ));
+
+        
+        // Handle results received after the request has been rolled back.
+        if ("ROLLED_BACK".equalsIgnoreCase(request.status)) {
+
+        String oldStatus = request.status;
+
+        // Every result received after rollback is recorded as LATE_RESULT.
+        saveEvent(
+                result,
+                rawPayload,
+                request,
+                oldStatus,
+                oldStatus,
+                "LATE_RESULT"
+        );
+
+        // Only a late SUCCESS requires a RELEASE message and an alert.
+        if ("SUCCESS".equalsIgnoreCase(result.status())) {
+
+                rollbackService.enqueueReleaseForLateSuccess(request);
+
+                // Temporary alert log until an actual alert integration is added.
+                LOG.errorf(
+                "ALERT: Late SUCCESS received after rollback. " +
+                "RELEASE message queued. requestId=%s, eventId=%s",
+                request.requestId,
+                result.eventId()
+                );
+        }
+
+        // Do not execute normal attempt checks or result processing.
+        return;
+        }
         if (result.attempt() == null) {
             throw new IllegalArgumentException(
                     "Result attempt is missing");
         }
-
-        // Assumption: correlationId contains our requestId.
-        PreProvRequest request = requestRepository
-                .findByIdOptional(result.correlationId())
-                .orElseThrow(() -> new IllegalArgumentException(
-                        "No PreProv request found for correlationId: "
-                                + result.correlationId()));
-
         String oldStatus = request.status;
         String newStatus;
 
-        // 2. Ignore results belonging to older attempts.
-        if (result.attempt() < request.attemptCount) {
-            saveEvent(result, rawPayload, request,
-                    oldStatus, oldStatus);
+       int currentAttempt = request.attemptCount == null
+        ? 0
+        : request.attemptCount;
 
-            LOG.infof("Ignoring older attempt %d for request %s",
-                    result.attempt(), request.requestId);
-            return;
+        // Ignore results belonging to older attempts.
+        if (result.attempt() < currentAttempt) {
+        saveEvent(result, rawPayload, request, oldStatus, oldStatus);
+
+        LOG.infof("Ignoring older attempt %d for request %s",
+                result.attempt(), request.requestId);
+        return;
         }
 
+        // Reject results belonging to future attempts.
+        if (result.attempt() > currentAttempt) {
+        throw new IllegalArgumentException(
+                "Result attempt is greater than current request attempt. "
+                        + "RequestId=" + request.requestId
+        );
+        }
         // 3. Process the provisioning result.
         String resultStatus = result.status() == null
                 ? ""
                 : result.status().toUpperCase();
-
+        boolean rollbackRequired = false;
         switch (resultStatus) {
 
             case "ACCEPTED":
@@ -120,46 +173,159 @@ public class PreProvResultHandler {
                 sim.barFlag = "Y";
 
                 request.status = newStatus;
+                request.timeoutAt = null;
+                request.nextRetryAt = null;
                 break;
 
-            case "FAILED":
-            case "PARTIAL":
+        case "FAILED":
+
                 newStatus = "FAILED";
                 request.status = newStatus;
+
+                request.timeoutAt = null;
+                request.nextRetryAt = null;
+
+
+                int maxAttempts = settingsService.getMaxAttempts();
+
+                boolean attemptsRemaining = currentAttempt < maxAttempts;
+
+                if (Boolean.TRUE.equals(result.retryable())
+                        && attemptsRemaining) {
+
+                        int delaySeconds =
+                                settingsService.getRetryDelaySeconds(currentAttempt);
+
+                        request.nextRetryAt =
+                                LocalDateTime.now().plusSeconds(delaySeconds);
+
+                        LOG.infof(
+                                "Retry scheduled for request %s. Attempt=%d, NextRetryAt=%s",
+                                request.requestId,
+                                currentAttempt + 1,
+                                request.nextRetryAt
+                        );
+
+                } else {
+
+                        LOG.infof(
+                                "No retry scheduled for request %s. " +
+                                "Retryable=%s, CurrentAttempt=%d, MaxAttempts=%d",
+                                request.requestId,
+                                result.retryable(),
+                                currentAttempt,
+                                maxAttempts
+                        );
+
+                        rollbackRequired = true;
+                }
+
                 break;
 
-            default:
-                throw new IllegalArgumentException(
-                        "Unsupported provisioning result status: "
-                                + result.status());
+        case "PARTIAL":
+
+        newStatus = "FAILED";
+        request.status = newStatus;
+
+        request.timeoutAt = null;
+        request.nextRetryAt = null;
+
+        rollbackRequired = true;
+
+        LOG.warnf(
+                "PARTIAL result received for request %s. Rollback required.",
+                request.requestId
+        );
+
+        break;
+
+        default:
+        throw new IllegalArgumentException(
+                "Unsupported provisioning result status: "
+                        + result.status()
+        );
         }
 
         // 4. Save result details on the request.
         request.resultCode = result.resultCode();
         request.resultMessage = result.resultMessage();
 
-        // 5. Save the event for audit and duplicate detection.
-        saveEvent(result, rawPayload, request,
-                oldStatus, newStatus);
+        // 5. Trigger rollback when required and enabled.
+        if (rollbackRequired
+                && settingsService.isRollbackOnFailEnabled()) {
 
-        LOG.infof("Processed result %s for request %s. Status: %s",
-                result.eventId(), request.requestId, newStatus);
+        rollbackService.rollback(
+                request,
+                "Provisioning result: " + resultStatus
+        );
+
+        newStatus = request.status;
+
+        LOG.infof(
+                "Rollback processing completed for request %s. Final status=%s",
+                request.requestId,
+                newStatus
+        );
+        }
+
+        // 6. Save the event for audit and duplicate detection.
+        saveEvent(
+                result,
+                rawPayload,
+                request,
+                oldStatus,
+                newStatus
+        );
+
+        LOG.infof(
+                "Processed result %s for request %s. Status: %s",
+                result.eventId(),
+                request.requestId,
+                newStatus
+        );
+                
+        // // 6. Save the event for audit and duplicate detection.
+        // saveEvent(result, rawPayload, request,
+        //         oldStatus, newStatus);
+
+        // LOG.infof("Processed result %s for request %s. Status: %s",
+        //         result.eventId(), request.requestId, newStatus);
     }
 
     private void saveEvent(
-            PreProvResultMessage result,
-            String rawPayload,
-            PreProvRequest request,
-            String fromStatus,
-            String toStatus) {
+        PreProvResultMessage result,
+        String rawPayload,
+        PreProvRequest request,
+        String fromStatus,
+        String toStatus) {
+
+    String eventType = result.eventType() != null
+            ? result.eventType()
+            : "PRE_PROVISION_RESULT";
+
+    saveEvent(
+        result,
+        rawPayload,
+        request,
+        fromStatus,
+        toStatus,
+        eventType
+    );
+}
+
+        private void saveEvent(
+                PreProvResultMessage result,
+                String rawPayload,
+                PreProvRequest request,
+                String fromStatus,
+                String toStatus,
+                String eventType) {
 
         PreProvEvent event = new PreProvEvent();
 
         event.requestId = request.requestId;
         event.attempt = result.attempt();
-        event.eventType = result.eventType() != null
-                ? result.eventType()
-                : "PRE_PROVISION_RESULT";
+        event.eventType = eventType;
         event.fromStatus = fromStatus;
         event.toStatus = toStatus;
         event.kafkaEventId = result.eventId();
@@ -167,5 +333,5 @@ public class PreProvResultHandler {
         event.createdBy = "KAFKA_CONSUMER";
 
         eventRepository.persist(event);
-    }
+        }
 }
