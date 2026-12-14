@@ -71,11 +71,14 @@ public class PreProvResultHandler {
         
 
         // Assumption: correlationId contains our requestId.
+        
         PreProvRequest request = requestRepository
                 .findByIdOptional(result.correlationId())
-                .orElseThrow(() -> new IllegalArgumentException(
+                .orElseThrow(() -> new UnknownCorrelationIdException(
                         "No PreProv request found for correlationId: "
-                                + result.correlationId()));
+                                + result.correlationId()
+                ));
+
         
         // Handle results received after the request has been rolled back.
         if ("ROLLED_BACK".equalsIgnoreCase(request.status)) {
