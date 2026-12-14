@@ -41,7 +41,7 @@ public class PreProvRollbackService {
     private final PreProvKafkaPayloadBuilder payloadBuilder;
     private final PreProvModuleConfigService configService;
     private final JsonMapper jsonMapper;
-
+    private final PreProvStatusService statusService;
     @Inject
     public PreProvRollbackService(
             InventoryPairingClient pairingClient,
@@ -51,6 +51,7 @@ public class PreProvRollbackService {
             PreProvEventRepository eventRepository,
             PreProvKafkaPayloadBuilder payloadBuilder,
             PreProvModuleConfigService configService,
+            PreProvStatusService statusService,
             JsonMapper jsonMapper) {
 
         this.pairingClient = pairingClient;
@@ -60,6 +61,7 @@ public class PreProvRollbackService {
         this.eventRepository = eventRepository;
         this.payloadBuilder = payloadBuilder;
         this.configService = configService;
+        this.statusService = statusService;
         this.jsonMapper = jsonMapper;
     }
 
@@ -152,17 +154,16 @@ public class PreProvRollbackService {
             msisdn.pairedIccid = null;
             sim.pairedMsisdn = null;
 
-            request.status = "ROLLED_BACK";
             request.timeoutAt = null;
             request.nextRetryAt = null;
             request.resultCode = "PPSC002";
             request.resultMessage = "Request rolled back";
 
-            saveRollbackEvent(
+            statusService.recordStatusChange(
                     request,
                     oldStatus,
                     "ROLLED_BACK",
-                    reason
+                    "STATE_CHANGE"
             );
 
             LOG.infof(
@@ -173,33 +174,33 @@ public class PreProvRollbackService {
             return;
         }
 
-        /*
-         * Step 3B: Unpair failed.
-         * Mark both inventory resources as Pre-provisioning Failed.
-         */
-        msisdn.status = STATUS_PREPROV_FAILED;
-        sim.status = STATUS_PREPROV_FAILED;
+    
+  
+    /*
+    * Step 3B: Unpair failed.
+    * Mark both inventory resources as Pre-provisioning Failed.
+    */
+    msisdn.status = STATUS_PREPROV_FAILED;
+    sim.status = STATUS_PREPROV_FAILED;
 
-        request.status = "ROLLBACK_FAILED";
-        request.timeoutAt = null;
-        request.nextRetryAt = null;
-        request.resultCode = "PPEC015";
-        request.resultMessage =
-                "Rollback failed. Manual intervention required.";
+    request.timeoutAt = null;
+    request.nextRetryAt = null;
+    request.resultCode = "PPEC015";
+    request.resultMessage =
+            "Rollback failed. Manual intervention required.";
 
-        saveRollbackEvent(
-                request,
-                oldStatus,
-                "ROLLBACK_FAILED",
-                reason
-        );
+    statusService.recordStatusChange(
+            request,
+            oldStatus,
+            "ROLLBACK_FAILED",
+            "STATE_CHANGE"
+    );
 
-        LOG.errorf(
-                "Rollback failed for request %s. Manual intervention required.",
-                request.requestId
-        );
+    LOG.errorf(
+            "Rollback failed for request %s. Manual intervention required.",
+            request.requestId
+    );
     }
-
     private void createReleaseOutbox(
             PreProvRequest request,
             MsisdnInventory msisdn,

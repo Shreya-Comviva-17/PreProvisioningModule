@@ -2,20 +2,15 @@
 package com.comviva.service;
 
 import com.comviva.config.PreProvSettingsService;
-import com.comviva.entity.PreProvEvent;
 import com.comviva.entity.PreProvRequest;
-import com.comviva.repository.PreProvEventRepository;
 import com.comviva.repository.PreProvRequestRepository;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
-
-import tools.jackson.databind.json.JsonMapper;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -31,13 +26,13 @@ class PreProvTimeoutSchedulerTest {
     PreProvRequestRepository requestRepository;
 
     @Mock
-    PreProvEventRepository eventRepository;
-
-    @Mock
     PreProvSettingsService settingsService;
 
     @Mock
     PreProvRollbackService rollbackService;
+
+    @Mock
+    PreProvStatusService statusService;
 
     private PreProvTimeoutScheduler timeoutScheduler;
 
@@ -48,10 +43,9 @@ class PreProvTimeoutSchedulerTest {
 
         timeoutScheduler = new PreProvTimeoutScheduler(
                 requestRepository,
-                eventRepository,
                 settingsService,
                 rollbackService,
-                JsonMapper.builder().build()
+                statusService
         );
 
         request = new PreProvRequest();
@@ -63,6 +57,24 @@ class PreProvTimeoutSchedulerTest {
         request.attemptCount = 1;
         request.timeoutAt = LocalDateTime.now().minusMinutes(5);
         request.nextRetryAt = null;
+    }
+
+    // Simulates the status update performed by PreProvStatusService.
+    private void mockStatusTransition() {
+
+        doAnswer(invocation -> {
+            PreProvRequest updatedRequest = invocation.getArgument(0);
+            String newStatus = invocation.getArgument(2);
+
+            updatedRequest.status = newStatus;
+            return null;
+
+        }).when(statusService).recordStatusChange(
+                any(PreProvRequest.class),
+                any(),
+                anyString(),
+                anyString()
+        );
     }
 
     @Test
@@ -77,44 +89,35 @@ class PreProvTimeoutSchedulerTest {
         when(settingsService.getRetryDelaySeconds(1))
                 .thenReturn(60);
 
+        mockStatusTransition();
+
         timeoutScheduler.processTimeouts();
 
-        // Verify request status.
         assertEquals("TIMEOUT", request.status);
-
-        // Timeout should be cleared.
         assertNull(request.timeoutAt);
-
-        // Retry should be scheduled after 60 seconds.
         assertNotNull(request.nextRetryAt);
 
         assertTrue(
-                request.nextRetryAt.isAfter(LocalDateTime.now().plusSeconds(50))
+                request.nextRetryAt.isAfter(
+                        LocalDateTime.now().plusSeconds(50)
+                )
         );
 
         assertTrue(
-                request.nextRetryAt.isBefore(LocalDateTime.now().plusSeconds(70))
+                request.nextRetryAt.isBefore(
+                        LocalDateTime.now().plusSeconds(70)
+                )
         );
 
-        // Verify timeout audit event.
-        ArgumentCaptor<PreProvEvent> captor =
-                ArgumentCaptor.forClass(PreProvEvent.class);
-
-        verify(eventRepository).persist(captor.capture());
-
-        PreProvEvent savedEvent = captor.getValue();
-
-        assertEquals(request.requestId, savedEvent.requestId);
-        assertEquals(1, savedEvent.attempt);
-        assertEquals("STATE_CHANGE", savedEvent.eventType);
-        assertEquals("PUBLISHED", savedEvent.fromStatus);
-        assertEquals("TIMEOUT", savedEvent.toStatus);
-        assertEquals(
-                "PREPROV_TIMEOUT_SCHEDULER",
-                savedEvent.createdBy
+        verify(statusService).recordStatusChange(
+                request,
+                "PUBLISHED",
+                "TIMEOUT",
+                "STATE_CHANGE"
         );
 
-        verify(rollbackService, never()).rollback(any(), anyString());
+        verify(rollbackService, never())
+                .rollback(any(), anyString());
     }
 
     @Test
@@ -131,21 +134,23 @@ class PreProvTimeoutSchedulerTest {
         when(settingsService.getRetryDelaySeconds(1))
                 .thenReturn(60);
 
+        mockStatusTransition();
+
         timeoutScheduler.processTimeouts();
 
         assertEquals("TIMEOUT", request.status);
         assertNull(request.timeoutAt);
         assertNotNull(request.nextRetryAt);
 
-        ArgumentCaptor<PreProvEvent> captor =
-                ArgumentCaptor.forClass(PreProvEvent.class);
+        verify(statusService).recordStatusChange(
+                request,
+                "ACKNOWLEDGED",
+                "TIMEOUT",
+                "STATE_CHANGE"
+        );
 
-        verify(eventRepository).persist(captor.capture());
-
-        assertEquals("ACKNOWLEDGED", captor.getValue().fromStatus);
-        assertEquals("TIMEOUT", captor.getValue().toStatus);
-
-        verify(rollbackService, never()).rollback(any(), anyString());
+        verify(rollbackService, never())
+                .rollback(any(), anyString());
     }
 
     @Test
@@ -162,22 +167,24 @@ class PreProvTimeoutSchedulerTest {
         when(settingsService.isRollbackOnFailEnabled())
                 .thenReturn(true);
 
+        mockStatusTransition();
+
         timeoutScheduler.processTimeouts();
 
-        // Request should first be marked TIMEOUT.
         assertEquals("TIMEOUT", request.status);
-
-        // No further retry should be scheduled.
         assertNull(request.nextRetryAt);
 
-        // Rollback should be invoked.
         verify(rollbackService).rollback(
                 request,
                 "Provisioning timeout; maximum attempts exhausted"
         );
 
-        // Timeout event should be recorded.
-        verify(eventRepository).persist(any(PreProvEvent.class));
+        verify(statusService).recordStatusChange(
+                request,
+                "PUBLISHED",
+                "TIMEOUT",
+                "STATE_CHANGE"
+        );
     }
 
     @Test
@@ -194,16 +201,22 @@ class PreProvTimeoutSchedulerTest {
         when(settingsService.isRollbackOnFailEnabled())
                 .thenReturn(false);
 
+        mockStatusTransition();
+
         timeoutScheduler.processTimeouts();
 
-        // Request remains in TIMEOUT for manual intervention.
         assertEquals("TIMEOUT", request.status);
-
         assertNull(request.nextRetryAt);
 
-        verify(rollbackService, never()).rollback(any(), anyString());
+        verify(rollbackService, never())
+                .rollback(any(), anyString());
 
-        verify(eventRepository).persist(any(PreProvEvent.class));
+        verify(statusService).recordStatusChange(
+                request,
+                "PUBLISHED",
+                "TIMEOUT",
+                "STATE_CHANGE"
+        );
     }
 
     @Test
@@ -215,9 +228,51 @@ class PreProvTimeoutSchedulerTest {
         timeoutScheduler.processTimeouts();
 
         verifyNoInteractions(
-                eventRepository,
                 settingsService,
-                rollbackService
+                rollbackService,
+                statusService
+        );
+    }
+
+    @Test
+    void shouldDelegateFinalStatusNotificationToRollbackService() {
+
+        request.attemptCount = 3;
+
+        when(requestRepository.findTimedOutRequestsForUpdate(10))
+                .thenReturn(List.of(request));
+
+        when(settingsService.getMaxAttempts())
+                .thenReturn(3);
+
+        when(settingsService.isRollbackOnFailEnabled())
+                .thenReturn(true);
+
+        mockStatusTransition();
+
+        doAnswer(invocation -> {
+            request.status = "ROLLED_BACK";
+            return null;
+        }).when(rollbackService).rollback(
+                request,
+                "Provisioning timeout; maximum attempts exhausted"
+        );
+
+        timeoutScheduler.processTimeouts();
+
+        assertEquals("ROLLED_BACK", request.status);
+
+        verify(rollbackService).rollback(
+                request,
+                "Provisioning timeout; maximum attempts exhausted"
+        );
+
+        // Scheduler should publish only the TIMEOUT transition.
+        verify(statusService, times(1)).recordStatusChange(
+                request,
+                "PUBLISHED",
+                "TIMEOUT",
+                "STATE_CHANGE"
         );
     }
 }

@@ -13,13 +13,15 @@ public class PreProvRequestClaimService {
 
     private final PreProvRequestRepository repository;
     private final PreProvRequestIdGenerator idGenerator;
-
+    private final PreProvStatusService statusService;
     @Inject
     public PreProvRequestClaimService(
             PreProvRequestRepository repository,
-            PreProvRequestIdGenerator idGenerator) {
+            PreProvRequestIdGenerator idGenerator,
+         PreProvStatusService statusService) {
         this.repository = repository;
         this.idGenerator = idGenerator;
+        this.statusService = statusService;
     }
 
     @Transactional
@@ -33,7 +35,12 @@ public class PreProvRequestClaimService {
         entity.status = "VALIDATED";
 
         repository.claimRequest(entity);
-
+        statusService.recordStatusChange(
+        entity,
+        null,
+        "VALIDATED",
+        "STATE_CHANGE"
+        );
         return entity;
     }
 
@@ -48,7 +55,12 @@ public class PreProvRequestClaimService {
         entity.status = "REJECTED";
 
         repository.claimRequest(entity);
-
+        statusService.recordStatusChange(
+            entity,
+            null,
+            "REJECTED",
+            "STATE_CHANGE"
+        );
         return entity;
     }
 
@@ -86,9 +98,19 @@ public class PreProvRequestClaimService {
             );
         }
 
-        entity.status = "REJECTED";
+        String previousStatus = entity.status;
+
         entity.resultCode = resultCode;
         entity.resultMessage = resultMessage;
+
+        statusService.recordStatusChange(
+                entity,
+                previousStatus,
+                "REJECTED",
+                "STATE_CHANGE"
+        );
+        
+     
     }
     @Transactional
     public void markRollbackFailed(
@@ -104,8 +126,16 @@ public class PreProvRequestClaimService {
             );
         }
 
-        entity.status = "ROLLBACK_FAILED";
+        String previousStatus = entity.status;
+
         entity.resultCode = resultCode;
         entity.resultMessage = resultMessage;
+
+        statusService.recordStatusChange(
+                entity,
+                previousStatus,
+                "ROLLBACK_FAILED",
+                "STATE_CHANGE"
+        );
     }
 }

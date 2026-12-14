@@ -4,7 +4,6 @@ package com.comviva.service;
 import com.comviva.client.InventoryPairingClient;
 import com.comviva.dto.InventoryPairingResponse;
 import com.comviva.entity.MsisdnInventory;
-import com.comviva.entity.PreProvEvent;
 import com.comviva.entity.PreProvOutbox;
 import com.comviva.entity.PreProvRequest;
 import com.comviva.entity.SimInventory;
@@ -56,7 +55,9 @@ class PreProvRollbackServiceTest {
 
     @Mock
     PreProvModuleConfigService configService;
-
+    
+    @Mock
+    PreProvStatusService statusService;
     private PreProvRollbackService rollbackService;
 
     private PreProvRequest request;
@@ -74,6 +75,7 @@ class PreProvRollbackServiceTest {
                 eventRepository,
                 payloadBuilder,
                 configService,
+                statusService,
                 JsonMapper.builder().build()
         );
 
@@ -86,6 +88,16 @@ class PreProvRollbackServiceTest {
         request.previousMsisdnStatus = 2;
         request.previousSimStatus = 2;
         request.resultCode = "PPEC001";
+
+        doAnswer(invocation -> {
+            request.status = invocation.getArgument(2);
+            return null;
+        }).when(statusService).recordStatusChange(
+                any(PreProvRequest.class),
+                any(),
+                any(),
+                any()
+        );
 
         msisdn = new MsisdnInventory();
         msisdn.msisdn = request.msisdn;
@@ -133,7 +145,12 @@ class PreProvRollbackServiceTest {
         assertEquals("PPSC002", request.resultCode);
 
         verify(pairingClient).unpair(any());
-        verify(eventRepository).persist(any(PreProvEvent.class));
+        verify(statusService).recordStatusChange(
+                request,
+                "FAILED",
+                "ROLLED_BACK",
+                "STATE_CHANGE"
+        );
     }
 
     @Test
@@ -157,7 +174,12 @@ class PreProvRollbackServiceTest {
         assertEquals("PPEC015", request.resultCode);
 
         verify(pairingClient).unpair(any());
-        verify(eventRepository).persist(any(PreProvEvent.class));
+        verify(statusService).recordStatusChange(
+                request,
+                "FAILED",
+                "ROLLBACK_FAILED",
+                "STATE_CHANGE"
+        );
     }
     @Test
     void shouldCreateReleaseOutboxWhenRollbackHasPublishedAttempt() {

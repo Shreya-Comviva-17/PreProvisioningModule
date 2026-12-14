@@ -28,7 +28,7 @@ public class PreProvPairingTransactionService {
     private final PreProvKafkaPayloadBuilder payloadBuilder;
     private final PreProvModuleConfigService configService;
     private final JsonMapper jsonMapper;
-
+    private final PreProvStatusService statusService;
     @Inject
     public PreProvPairingTransactionService(
             PreProvRequestRepository requestRepository,
@@ -37,7 +37,8 @@ public class PreProvPairingTransactionService {
             PreProvOutboxRepository outboxRepository,
             PreProvKafkaPayloadBuilder payloadBuilder,
             PreProvModuleConfigService configService,
-            JsonMapper jsonMapper) {
+            JsonMapper jsonMapper,
+            PreProvStatusService statusService) {
 
         this.requestRepository = requestRepository;
         this.msisdnRepository = msisdnRepository;
@@ -46,6 +47,7 @@ public class PreProvPairingTransactionService {
         this.payloadBuilder = payloadBuilder;
         this.configService = configService;
         this.jsonMapper = jsonMapper;
+        this.statusService = statusService;
     }
 
     @Transactional
@@ -98,8 +100,15 @@ public class PreProvPairingTransactionService {
         msisdn.pairedIccid = sim.iccid;
         sim.pairedMsisdn = msisdn.msisdn;
 
-        // 7. Update request status
-        request.status = "PAIRED";
+        // 7. Record the transition from VALIDATED to PAIRED.
+        String previousStatus = request.status;
+
+        statusService.recordStatusChange(
+                request,
+                previousStatus,
+                "PAIRED",
+                "STATE_CHANGE"
+        );
 
         // 8. Build Kafka request payload
         PreProvKafkaRequest payload =

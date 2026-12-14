@@ -44,6 +44,8 @@ public class PreProvResultHandler {
     @Inject
     PreProvRollbackService rollbackService;
 
+    @Inject
+    PreProvStatusService statusService;
     @Transactional
     public void handleResult(
             PreProvResultMessage result,
@@ -148,7 +150,7 @@ public class PreProvResultHandler {
 
             case "ACCEPTED":
                 newStatus = "ACKNOWLEDGED";
-                request.status = newStatus;
+
                 break;
 
             case "SUCCESS":
@@ -172,7 +174,7 @@ public class PreProvResultHandler {
                 sim.status = STATUS_PRE_ACTIVATED;
                 sim.barFlag = "Y";
 
-                request.status = newStatus;
+      
                 request.timeoutAt = null;
                 request.nextRetryAt = null;
                 break;
@@ -180,7 +182,6 @@ public class PreProvResultHandler {
         case "FAILED":
 
                 newStatus = "FAILED";
-                request.status = newStatus;
 
                 request.timeoutAt = null;
                 request.nextRetryAt = null;
@@ -225,7 +226,7 @@ public class PreProvResultHandler {
         case "PARTIAL":
 
         newStatus = "FAILED";
-        request.status = newStatus;
+
 
         request.timeoutAt = null;
         request.nextRetryAt = null;
@@ -250,38 +251,59 @@ public class PreProvResultHandler {
         request.resultCode = result.resultCode();
         request.resultMessage = result.resultMessage();
 
-        // 5. Trigger rollback when required and enabled.
+        // 5. Record the provisioning result status transition.
+        if (oldStatus == null
+                || !oldStatus.equalsIgnoreCase(newStatus)) {
+
+        statusService.recordStatusChange(
+                request,
+                oldStatus,
+                newStatus,
+                "STATE_CHANGE"
+        );
+        }
+
+        // Preserve the status produced by the provisioning result.
+        // For example, FAILED even if rollback changes it afterward.
+        // String resultStatus = newStatus;
+
+        // 6. Trigger rollback when required and enabled.
         if (rollbackRequired
                 && settingsService.isRollbackOnFailEnabled()) {
+
+        LOG.infof(
+                "Rollback enabled. Initiating rollback for request %s",
+                request.requestId
+        );
 
         rollbackService.rollback(
                 request,
                 "Provisioning result: " + resultStatus
         );
 
-        newStatus = request.status;
-
         LOG.infof(
                 "Rollback processing completed for request %s. Final status=%s",
                 request.requestId,
-                newStatus
+                request.status
         );
         }
 
-        // 6. Save the event for audit and duplicate detection.
+        // 7. Save the incoming Kafka result for audit and duplicate detection.
+        // Record the result transition, not the subsequent rollback transition.
         saveEvent(
                 result,
                 rawPayload,
                 request,
                 oldStatus,
-                newStatus
+                resultStatus
         );
 
         LOG.infof(
-                "Processed result %s for request %s. Status: %s",
+                "Processed result %s for request %s. Result status=%s, Final status=%s",
                 result.eventId(),
                 request.requestId,
-                newStatus
+                resultStatus,
+                request.status
         );
                 
         // // 6. Save the event for audit and duplicate detection.
