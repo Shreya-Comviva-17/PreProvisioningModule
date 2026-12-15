@@ -34,6 +34,12 @@ public class PreProvOutboxPublisher {
     PreProvKafkaProducer kafkaProducer;
 
     @Inject
+    PreProvStatusProducer statusProducer;
+
+    @Inject
+    PreProvStatusService statusService;
+
+    @Inject
     EntityManager entityManager;
 
     @Inject
@@ -44,6 +50,16 @@ public class PreProvOutboxPublisher {
         defaultValue = "300"
     )
     int timeoutSeconds;
+
+    @ConfigProperty(
+        name = "mp.messaging.outgoing.preprov-requests.topic"
+    )
+    String requestTopic;
+
+    @ConfigProperty(
+        name = "preprov.status-topic"
+    )
+    String statusTopic;
 
     @Scheduled(
         every = "1s",
@@ -59,79 +75,32 @@ public class PreProvOutboxPublisher {
 
             try {
 
-                // Read the Kafka payload to identify the action.
-                PreProvKafkaRequest kafkaRequest =
-                        jsonMapper.readValue(
-                                outbox.payload,
-                                PreProvKafkaRequest.class
-                        );
+                if (requestTopic.equals(outbox.topic)) {
 
-                String action = kafkaRequest.action();
+                    publishRequestMessage(outbox);
 
-                if (action == null
-                        || (!action.equalsIgnoreCase("PREACTIVATE")
-                        && !action.equalsIgnoreCase("RELEASE"))) {
+                } else if (statusTopic.equals(outbox.topic)) {
 
-                    throw new IllegalArgumentException(
-                            "Unsupported Kafka action: " + action
-                    );
-                }
-
-                // Find the corresponding request.
-                PreProvRequest request =
-                        entityManager.find(
-                                PreProvRequest.class,
-                                outbox.requestId
-                        );
-
-                if (request == null) {
-                    throw new IllegalStateException(
-                            "Request not found: " + outbox.requestId
-                    );
-                }
-
-                // Publish message and wait for Kafka acknowledgement.
-                kafkaProducer.publish(outbox)
-                        .toCompletableFuture()
-                        .get(10, TimeUnit.SECONDS);
-
-                // Mark outbox record as SENT.
-                outbox.status = "SENT";
-                outbox.sentAt = LocalDateTime.now();
-
-                // Update request only for PREACTIVATE.
-                if ("PREACTIVATE".equalsIgnoreCase(action)) {
-
-                    request.status = "PUBLISHED";
-
-                    request.attemptCount =
-                            (request.attemptCount == null
-                                    ? 0
-                                    : request.attemptCount) + 1;
-
-                    request.timeoutAt =
-                            LocalDateTime.now()
-                                    .plusSeconds(timeoutSeconds);
-
-                    LOG.infof(
-                            "PREACTIVATE message published. " +
-                            "OutboxId=%d, RequestId=%s, Attempt=%d",
-                            outbox.outboxId,
-                            outbox.requestId,
-                            request.attemptCount
-                    );
+                    publishStatusMessage(outbox);
 
                 } else {
 
-                    // RELEASE must not change provisioning request state.
-                    LOG.infof(
-                            "RELEASE message published. " +
-                            "OutboxId=%d, RequestId=%s. " +
-                            "Request status and attempt count unchanged.",
-                            outbox.outboxId,
-                            outbox.requestId
+                    throw new IllegalArgumentException(
+                            "Unsupported outbox topic: " + outbox.topic
                     );
                 }
+
+                // Mark outbox record as SENT after Kafka acknowledgement.
+                outbox.status = "SENT";
+                outbox.sentAt = LocalDateTime.now();
+
+                LOG.infof(
+                        "Outbox message published successfully. " +
+                        "OutboxId=%d, RequestId=%s, Topic=%s",
+                        outbox.outboxId,
+                        outbox.requestId,
+                        outbox.topic
+                );
 
             } catch (Exception e) {
 
@@ -143,12 +112,109 @@ public class PreProvOutboxPublisher {
                 LOG.errorf(
                         e,
                         "Kafka publishing failed. " +
-                        "OutboxId=%d, RequestId=%s, TryCount=%d",
+                        "OutboxId=%d, RequestId=%s, Topic=%s, TryCount=%d",
                         outbox.outboxId,
                         outbox.requestId,
+                        outbox.topic,
                         outbox.tryCount
                 );
             }
         }
+    }
+
+    private void publishRequestMessage(PreProvOutbox outbox)
+            throws Exception {
+
+        PreProvKafkaRequest kafkaRequest =
+                jsonMapper.readValue(
+                        outbox.payload,
+                        PreProvKafkaRequest.class
+                );
+
+        String action = kafkaRequest.action();
+
+        if (action == null
+                || (!action.equalsIgnoreCase("PREACTIVATE")
+                && !action.equalsIgnoreCase("RELEASE"))) {
+
+            throw new IllegalArgumentException(
+                    "Unsupported Kafka action: " + action
+            );
+        }
+
+        PreProvRequest request =
+                entityManager.find(
+                        PreProvRequest.class,
+                        outbox.requestId
+                );
+
+        if (request == null) {
+            throw new IllegalStateException(
+                    "Request not found: " + outbox.requestId
+            );
+        }
+
+        kafkaProducer.publish(outbox)
+                .toCompletableFuture()
+                .get(10, TimeUnit.SECONDS);
+
+        if ("PREACTIVATE".equalsIgnoreCase(action)) {
+
+            request.attemptCount =
+                    (request.attemptCount == null
+                            ? 0
+                            : request.attemptCount) + 1;
+
+            request.timeoutAt =
+                    LocalDateTime.now()
+                            .plusSeconds(timeoutSeconds);
+
+            // Record PUBLISHED status, audit event and status outbox.
+            String previousStatus = request.status;
+
+                statusService.recordStatusChange(
+                        request,
+                        previousStatus,
+                        "PUBLISHED",
+                        "STATE_CHANGE"
+                );
+
+            LOG.infof(
+                    "PREACTIVATE message published. " +
+                    "OutboxId=%d, RequestId=%s, Attempt=%d",
+                    outbox.outboxId,
+                    outbox.requestId,
+                    request.attemptCount
+            );
+
+        } else {
+
+            // RELEASE must not change provisioning request state.
+            LOG.infof(
+                    "RELEASE message published. " +
+                    "OutboxId=%d, RequestId=%s. " +
+                    "Request status and attempt count unchanged.",
+                    outbox.outboxId,
+                    outbox.requestId
+            );
+        }
+    }
+
+    private void publishStatusMessage(PreProvOutbox outbox)
+            throws Exception {
+
+        statusProducer.publish(
+                outbox.messageKey,
+                outbox.payload,
+                outbox.headers
+        ).toCompletableFuture().get(10, TimeUnit.SECONDS);
+
+        LOG.infof(
+                "Status message published. " +
+                "OutboxId=%d, RequestId=%s, MSISDN=%s",
+                outbox.outboxId,
+                outbox.requestId,
+                outbox.messageKey
+        );
     }
 }

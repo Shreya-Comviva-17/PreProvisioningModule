@@ -21,6 +21,8 @@ import java.util.List;
 import java.util.concurrent.CompletableFuture;
 
 import static org.junit.jupiter.api.Assertions.*;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -35,11 +37,18 @@ class PreProvOutboxPublisherTest {
     @Mock
     EntityManager entityManager;
 
+    @Mock
+    PreProvStatusProducer statusProducer;
+
+    @Mock
+    PreProvStatusService statusService;
+
     private PreProvOutboxPublisher publisher;
 
     private PreProvOutbox outbox;
     private PreProvRequest request;
 
+   
     @BeforeEach
     void setUp() {
 
@@ -47,10 +56,16 @@ class PreProvOutboxPublisherTest {
 
         publisher.outboxRepository = outboxRepository;
         publisher.kafkaProducer = kafkaProducer;
+        publisher.statusProducer = statusProducer;
+        publisher.statusService = statusService;
         publisher.entityManager = entityManager;
         publisher.jsonMapper = JsonMapper.builder().build();
 
         publisher.timeoutSeconds = 300;
+
+        // Manually inject configuration properties for unit testing.
+        publisher.requestTopic = "nms.preprov.request.v1";
+        publisher.statusTopic = "nms.preprov.status.v1";
 
         request = new PreProvRequest();
         request.requestId = "TEST-REQUEST-001";
@@ -65,6 +80,7 @@ class PreProvOutboxPublisherTest {
         outbox.status = "NEW";
         outbox.tryCount = 0;
     }
+
 
     @Test
     void shouldPublishReleaseWithoutChangingRequestStatus() {
@@ -132,11 +148,21 @@ class PreProvOutboxPublisherTest {
 
         when(kafkaProducer.publish(outbox))
                 .thenReturn(CompletableFuture.completedFuture(null));
-
+        doAnswer(invocation -> {
+            PreProvRequest request = invocation.getArgument(0);
+            String newStatus = invocation.getArgument(2);
+            request.status = newStatus;
+            return null;
+        }).when(statusService).recordStatusChange(
+                any(PreProvRequest.class),
+                anyString(),
+                anyString(),
+                anyString()
+        );
         LocalDateTime beforePublishing = LocalDateTime.now();
 
         publisher.publishPendingMessages();
-
+        
         LocalDateTime afterPublishing = LocalDateTime.now();
 
         // Outbox should be marked as SENT.

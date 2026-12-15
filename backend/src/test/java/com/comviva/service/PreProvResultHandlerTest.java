@@ -47,6 +47,9 @@ class PreProvResultHandlerTest {
     @Mock
     PreProvRollbackService rollbackService;
 
+    @Mock
+    PreProvStatusService statusService;
+
     private PreProvResultHandler resultHandler;
     private PreProvRequest request;
 
@@ -61,12 +64,30 @@ class PreProvResultHandlerTest {
         resultHandler.simRepository = simRepository;
         resultHandler.settingsService = settingsService;
         resultHandler.rollbackService = rollbackService;
+        resultHandler.statusService = statusService;
 
         request = new PreProvRequest();
         request.requestId = "TEST-REQUEST-001";
         request.status = "PUBLISHED";
         request.attemptCount = 1;
+    }
 
+    // Simulates the status update performed by the real status service.
+    private void mockStatusTransition() {
+
+        doAnswer(invocation -> {
+            PreProvRequest updatedRequest = invocation.getArgument(0);
+            String newStatus = invocation.getArgument(2);
+
+            updatedRequest.status = newStatus;
+            return null;
+
+        }).when(statusService).recordStatusChange(
+                any(PreProvRequest.class),
+                any(),
+                anyString(),
+                anyString()
+        );
     }
 
     @Test
@@ -74,8 +95,10 @@ class PreProvResultHandlerTest {
 
         when(eventRepository.existsByKafkaEventId("EVENT-001"))
                 .thenReturn(false);
+
         when(requestRepository.findByIdOptional(request.requestId))
                 .thenReturn(Optional.of(request));
+
         when(settingsService.getMaxAttempts()).thenReturn(3);
         when(settingsService.isRollbackOnFailEnabled()).thenReturn(true);
 
@@ -90,6 +113,8 @@ class PreProvResultHandlerTest {
                 "Provisioning failed permanently",
                 List.of()
         );
+
+        mockStatusTransition();
 
         resultHandler.handleResult(result, "test payload");
 
@@ -109,8 +134,10 @@ class PreProvResultHandlerTest {
 
         when(eventRepository.existsByKafkaEventId("EVENT-001"))
                 .thenReturn(false);
+
         when(requestRepository.findByIdOptional(request.requestId))
                 .thenReturn(Optional.of(request));
+
         when(settingsService.getMaxAttempts()).thenReturn(3);
         when(settingsService.getRetryDelaySeconds(1)).thenReturn(60);
 
@@ -125,6 +152,8 @@ class PreProvResultHandlerTest {
                 "Temporary provisioning failure",
                 List.of()
         );
+
+        mockStatusTransition();
 
         resultHandler.handleResult(result, "test payload");
 
@@ -142,8 +171,10 @@ class PreProvResultHandlerTest {
 
         when(eventRepository.existsByKafkaEventId("EVENT-001"))
                 .thenReturn(false);
+
         when(requestRepository.findByIdOptional(request.requestId))
                 .thenReturn(Optional.of(request));
+
         when(settingsService.isRollbackOnFailEnabled()).thenReturn(true);
 
         PreProvResultMessage result = new PreProvResultMessage(
@@ -157,6 +188,8 @@ class PreProvResultHandlerTest {
                 "Partial provisioning failure",
                 List.of()
         );
+
+        mockStatusTransition();
 
         resultHandler.handleResult(result, "test payload");
 
@@ -175,8 +208,10 @@ class PreProvResultHandlerTest {
 
         when(eventRepository.existsByKafkaEventId("EVENT-001"))
                 .thenReturn(false);
+
         when(requestRepository.findByIdOptional(request.requestId))
                 .thenReturn(Optional.of(request));
+
         when(settingsService.getMaxAttempts()).thenReturn(3);
         when(settingsService.isRollbackOnFailEnabled()).thenReturn(false);
 
@@ -192,6 +227,8 @@ class PreProvResultHandlerTest {
                 List.of()
         );
 
+        mockStatusTransition();
+
         resultHandler.handleResult(result, "test payload");
 
         assertEquals("FAILED", request.status);
@@ -201,6 +238,7 @@ class PreProvResultHandlerTest {
 
         verify(eventRepository).persist(any(PreProvEvent.class));
     }
+
     @Test
     void shouldIgnoreDuplicateResultEvent() {
 
@@ -229,13 +267,16 @@ class PreProvResultHandlerTest {
         verify(eventRepository, never()).persist(any(PreProvEvent.class));
         verifyNoInteractions(rollbackService);
     }
+
     @Test
     void shouldIgnoreOlderAttemptResult() {
 
         when(eventRepository.existsByKafkaEventId("EVENT-001"))
                 .thenReturn(false);
+
         when(requestRepository.findByIdOptional(request.requestId))
                 .thenReturn(Optional.of(request));
+
         request.attemptCount = 2;
 
         PreProvResultMessage result = new PreProvResultMessage(
@@ -257,6 +298,7 @@ class PreProvResultHandlerTest {
         verify(eventRepository).persist(any(PreProvEvent.class));
         verifyNoInteractions(rollbackService);
     }
+
     @Test
     void shouldHandleLateSuccessAfterRollback() {
 
@@ -287,14 +329,11 @@ class PreProvResultHandlerTest {
         // Then: request status remains ROLLED_BACK.
         assertEquals("ROLLED_BACK", request.status);
 
-        // RELEASE message must be queued.
         verify(rollbackService).enqueueReleaseForLateSuccess(request);
 
-        // Normal rollback must not execute.
         verify(rollbackService, never())
                 .rollback(any(), anyString());
 
-        // Event must be saved as LATE_RESULT.
         verify(eventRepository).persist(argThat((PreProvEvent event) ->
                 "LATE_RESULT".equals(event.eventType)
                         && "ROLLED_BACK".equals(event.fromStatus)
@@ -302,7 +341,6 @@ class PreProvResultHandlerTest {
                         && "EVENT-LATE-001".equals(event.kafkaEventId)
         ));
 
-        // Inventory must not be modified or accessed by the handler.
         verifyNoInteractions(msisdnRepository, simRepository);
     }
 }

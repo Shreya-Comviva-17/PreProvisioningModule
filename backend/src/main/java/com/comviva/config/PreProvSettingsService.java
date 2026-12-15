@@ -39,6 +39,9 @@ public class PreProvSettingsService {
     public int getMaxAttempts() {
         return getPositiveInteger("PREPROV_MAX_ATTEMPTS");
     }
+    public String getStatusTopic() {
+        return getRequiredValue("PREPROV_STATUS_TOPIC").trim();
+    }
 
     public List<Integer> getRetryBackoffSeconds() {
         String value = getRequiredValue(
